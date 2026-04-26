@@ -42,7 +42,7 @@ export async function generateSummary(context: {
           {
             role: "system",
             content:
-              "You generate brief summaries of what a developer is working on based on their project context. Respond with exactly 1-2 sentences, no more. Be specific about the project name and likely task.",
+              "You generate brief summaries of what a developer is working on based on their project context. Respond with exactly 1 short sentence. Just describe the activity, no role labels like 'Worker' or 'Developer'. Example: 'Building auth in the Kismet project'",
           },
           {
             role: "user",

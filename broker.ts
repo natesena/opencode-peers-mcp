@@ -14,6 +14,7 @@ import { Database } from "bun:sqlite";
 import type {
   RegisterRequest,
   RegisterResponse,
+  RegisterPluginRequest,
   HeartbeatRequest,
   SetSummaryRequest,
   ListPeersRequest,
@@ -39,11 +40,18 @@ db.run(`
     git_root TEXT,
     tty TEXT,
     opencode_port INTEGER,
+    plugin_port INTEGER,
     summary TEXT NOT NULL DEFAULT '',
     registered_at TEXT NOT NULL,
     last_seen TEXT NOT NULL
   )
 `);
+
+try {
+  db.run("ALTER TABLE peers ADD COLUMN plugin_port INTEGER");
+} catch {
+  // Column already exists
+}
 
 db.run(`
   CREATE TABLE IF NOT EXISTS messages (
@@ -74,8 +82,16 @@ cleanStalePeers();
 setInterval(cleanStalePeers, 30_000);
 
 const insertPeer = db.prepare(`
-  INSERT INTO peers (id, pid, cwd, git_root, tty, opencode_port, summary, registered_at, last_seen)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO peers (id, pid, cwd, git_root, tty, opencode_port, plugin_port, summary, registered_at, last_seen)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const updatePluginPort = db.prepare(`
+  UPDATE peers SET plugin_port = ? WHERE id = ?
+`);
+
+const selectPeerByPid = db.prepare(`
+  SELECT id FROM peers WHERE pid = ?
 `);
 
 const updateLastSeen = db.prepare(`
@@ -124,6 +140,59 @@ function generateId(): string {
   return id;
 }
 
+function formatPeerMessage(fromId: string, text: string): string {
+  let cwd = "";
+  try {
+    const sender = db.query("SELECT cwd FROM peers WHERE id = ?").get(fromId) as { cwd: string } | null;
+    if (sender) cwd = sender.cwd.split("/").pop() ?? "?";
+  } catch {
+    // Non-critical
+  }
+  return `📧 FROM: ${fromId}\n${text}`;
+}
+
+async function tryDeliverViaPlugin(toId: string, fromId: string, text: string): Promise<boolean> {
+  let peer: { plugin_port: number | null } | null = null;
+  try {
+    peer = db.query("SELECT plugin_port FROM peers WHERE id = ?").get(toId) as { plugin_port: number | null } | null;
+  } catch {
+    return false;
+  }
+  if (!peer?.plugin_port) return false;
+
+  let fromSummary = "";
+  let fromCwd = "";
+  let fromGitRoot: string | null = null;
+  try {
+    const sender = db.query("SELECT summary, cwd, git_root FROM peers WHERE id = ?").get(fromId) as { summary: string; cwd: string; git_root: string | null } | null;
+    if (sender) {
+      fromSummary = sender.summary || "";
+      fromCwd = sender.cwd;
+      fromGitRoot = sender.git_root;
+    }
+  } catch {
+    // Non-critical
+  }
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${peer.plugin_port}/message`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from_id: fromId,
+        text,
+        from_summary: fromSummary,
+        from_cwd: fromCwd,
+        from_git_root: fromGitRoot,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function tryDeliverViaOpencode(toId: string, fromId: string, text: string): Promise<boolean> {
   let peer: { opencode_port: number | null } | null = null;
   try {
@@ -133,17 +202,7 @@ async function tryDeliverViaOpencode(toId: string, fromId: string, text: string)
   }
   if (!peer?.opencode_port) return false;
 
-  let senderInfo = `  Peer: ${fromId}`;
-  try {
-    const sender = db.query("SELECT summary, cwd, git_root FROM peers WHERE id = ?").get(fromId) as { summary: string; cwd: string; git_root: string | null } | null;
-    if (sender) {
-      senderInfo = `  Peer: ${fromId}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`;
-    }
-  } catch {
-    // Non-critical — proceed without sender info
-  }
-
-  const formattedText = `📢 PEER MESSAGE\n\n${senderInfo}\n\n${text}\n\n↳ Reply: send_message(to_id="${fromId}", message="your response")`;
+  const formatted = formatPeerMessage(fromId, text);
 
   try {
     const sessionsRes = await fetch(`http://127.0.0.1:${peer.opencode_port}/session`, {
@@ -160,7 +219,7 @@ async function tryDeliverViaOpencode(toId: string, fromId: string, text: string)
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        parts: [{ type: "text", text: formattedText }],
+        parts: [{ type: "text", text: formatted }],
       }),
       signal: AbortSignal.timeout(5000),
     });
@@ -171,6 +230,8 @@ async function tryDeliverViaOpencode(toId: string, fromId: string, text: string)
   }
 }
 
+const pendingPlugins = new Map<number, number>();
+
 function handleRegister(body: RegisterRequest): RegisterResponse {
   const id = generateId();
   const now = new Date().toISOString();
@@ -180,8 +241,28 @@ function handleRegister(body: RegisterRequest): RegisterResponse {
     deletePeer.run(existing.id);
   }
 
-  insertPeer.run(id, body.pid, body.cwd, body.git_root, body.tty, body.opencode_port ?? null, body.summary, now, now);
+  let pluginPort = body.plugin_port ?? null;
+  if (!pluginPort) {
+    const pendingPort = pendingPlugins.get(body.pid);
+    if (pendingPort) {
+      pluginPort = pendingPort;
+      pendingPlugins.delete(body.pid);
+    }
+  }
+
+  insertPeer.run(id, body.pid, body.cwd, body.git_root, body.tty, body.opencode_port ?? null, pluginPort, body.summary, now, now);
   return { id };
+}
+
+function handleRegisterPlugin(body: RegisterPluginRequest): void {
+  const existing = selectPeerByPid.all(body.opencode_pid) as { id: string }[];
+  if (existing.length > 0) {
+    for (const peer of existing) {
+      updatePluginPort.run(body.plugin_port, peer.id);
+    }
+  } else {
+    pendingPlugins.set(body.opencode_pid, body.plugin_port);
+  }
 }
 
 function handleHeartbeat(body: HeartbeatRequest): void {
@@ -239,10 +320,21 @@ async function handleSendMessage(body: SendMessageRequest): Promise<{ ok: boolea
     return { ok: false, error: `Peer ${body.to_id} not found` };
   }
 
-  const delivered = await tryDeliverViaOpencode(body.to_id, body.from_id, body.text);
+  const delivered = await tryDeliverViaPlugin(body.to_id, body.from_id, body.text);
+
+  if (delivered) {
+    try {
+      insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 1);
+    } catch {
+      // Non-critical
+    }
+    return { ok: true, delivered_via: "plugin" };
+  }
+
+  const deliveredLegacy = await tryDeliverViaOpencode(body.to_id, body.from_id, body.text);
 
   try {
-    if (delivered) {
+    if (deliveredLegacy) {
       insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 1);
       return { ok: true, delivered_via: "opencode" };
     }
@@ -288,6 +380,9 @@ Bun.serve({
       switch (path) {
         case "/register":
           return Response.json(handleRegister(body as RegisterRequest));
+        case "/register-plugin":
+          handleRegisterPlugin(body as RegisterPluginRequest);
+          return Response.json({ ok: true });
         case "/heartbeat":
           handleHeartbeat(body as HeartbeatRequest);
           return Response.json({ ok: true });

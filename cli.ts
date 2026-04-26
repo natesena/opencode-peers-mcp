@@ -41,6 +41,28 @@ switch (cmd) {
       console.log(`Broker: ${health.status} (${health.peers} peer(s) registered)`);
       console.log(`URL: ${BROKER_URL}`);
 
+      // Check plugin port files
+      const pluginFiles = Array.from(
+        new Bun.Glob("opencode-peers-plugin-*.port").scanSync({ cwd: "/tmp" })
+      );
+      if (pluginFiles.length > 0) {
+        for (const f of pluginFiles) {
+          const port = (await Bun.file(`/tmp/${f}`).text()).trim();
+          const pid = f.match(/plugin-(\d+)\.port/)?.[1] ?? "?";
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/health`, {
+              signal: AbortSignal.timeout(1000),
+            });
+            const data = await res.json();
+            console.log(`Plugin: running on port ${port} (opencode PID ${pid}, session: ${data.session ?? "none"})`);
+          } catch {
+            console.log(`Plugin: port ${port} (opencode PID ${pid}) — NOT responding (stale file?)`);
+          }
+        }
+      } else {
+        console.log("Plugin: no port files found (plugin not loaded — restart opencode)");
+      }
+
       if (health.peers > 0) {
         const peers = await brokerFetch<
           Array<{
@@ -50,6 +72,7 @@ switch (cmd) {
             git_root: string | null;
             tty: string | null;
             opencode_port: number | null;
+            plugin_port: number | null;
             summary: string;
             last_seen: string;
           }>
@@ -61,10 +84,10 @@ switch (cmd) {
 
         console.log("\nPeers:");
         for (const p of peers) {
+          const delivery = p.plugin_port ? "instant (plugin)" : p.opencode_port ? "instant (opencode)" : "polling only";
           console.log(`  ${p.id}  PID:${p.pid}  ${p.cwd}`);
           if (p.summary) console.log(`         ${p.summary}`);
-          if (p.tty) console.log(`         TTY: ${p.tty}`);
-          if (p.opencode_port) console.log(`         Opencode port: ${p.opencode_port}`);
+          console.log(`         Delivery: ${delivery}`);
           console.log(`         Last seen: ${p.last_seen}`);
         }
       }

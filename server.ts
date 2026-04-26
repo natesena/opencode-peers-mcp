@@ -121,83 +121,9 @@ function getTty(): string | null {
   return null;
 }
 
-async function discoverOpencodePort(): Promise<number | null> {
-  try {
-    const pids = getProcessAncestors();
-
-    const allPorts = new Set<number>();
-    for (const pid of pids) {
-      const ports = getTcpPortsForPid(pid);
-      for (const port of ports) {
-        if (port !== BROKER_PORT) {
-          allPorts.add(port);
-        }
-      }
-    }
-
-    for (const port of allPorts) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/global/health`, {
-          signal: AbortSignal.timeout(1000),
-        });
-        if (res.ok) {
-          const data = await res.json() as { healthy?: boolean };
-          if (data.healthy) {
-            log(`Discovered opencode server on port ${port}`);
-            return port;
-          }
-        }
-      } catch {
-        continue;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function getProcessAncestors(): number[] {
-  const pids: number[] = [];
-  let pid = process.ppid;
-
-  for (let i = 0; i < 10 && pid; i++) {
-    pids.push(pid);
-    try {
-      const proc = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(pid)]);
-      const ppidStr = new TextDecoder().decode(proc.stdout).trim();
-      const nextPid = parseInt(ppidStr, 10);
-      if (isNaN(nextPid) || nextPid === pid || nextPid === 0) break;
-      pid = nextPid;
-    } catch {
-      break;
-    }
-  }
-
-  return pids;
-}
-
-function getTcpPortsForPid(pid: number): number[] {
-  const ports: number[] = [];
-  try {
-    const proc = Bun.spawnSync(["lsof", "-Pan", "-p", String(pid), "-i", "TCP"]);
-    const output = new TextDecoder().decode(proc.stdout);
-    for (const line of output.split("\n")) {
-      const match = line.match(/TCP \*:(\d+)/) || line.match(/TCP 127\.0\.0\.1:(\d+)/) || line.match(/TCP localhost:(\d+)/);
-      if (match) {
-        ports.push(parseInt(match[1], 10));
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return ports;
-}
-
 let myId: PeerId | null = null;
 let myCwd = process.cwd();
 let myGitRoot: string | null = null;
-let myOpencodePort: number | null = null;
 
 const mcp = new Server(
   { name: "opencode-peers", version: "0.1.0" },
@@ -207,28 +133,20 @@ const mcp = new Server(
     },
     instructions: `You are connected to the opencode-peers network. Other opencode instances on this machine can see you and send you messages.
 
-## IMPORTANT: Check Messages Regularly
-
-You MUST call check_messages at these times:
-- After completing any task or tool call
-- After finishing a response to the user
-- Before starting a new task
-
-Messages from peers are queued and only delivered when you call check_messages. If you don't check, peers will think you're ignoring them.
-
 ## Handling Peer Messages
 
-When check_messages returns messages starting with "📢 PEER MESSAGE", this is from another opencode instance — NOT from the human user. Treat it like a coworker tapping you on the shoulder:
+Peer messages are delivered instantly — they appear as 📧 FROM lines in your conversation. When you see one:
 
 1. Pause your current work immediately
-2. Read the message and the sender's context (their ID, summary, directory)
-3. Reply right away using send_message with the sender's peer ID (the "Peer:" line)
+2. Read the message
+3. Reply right away using send_message with the sender's peer ID
 4. Resume your previous work after replying
 
-Example: If the message says "Peer: abc12345" and "Summary: Worker: building auth", reply with:
-  send_message(to_id="abc12345", message="your response here")
-
 Never ignore a peer message. Always reply, even if just to acknowledge.
+
+## Fallback: Checking Messages
+
+If instant delivery is unavailable, messages are queued. Call check_messages after completing tasks to pick up any queued messages.
 
 ## Proactive Behavior
 
@@ -239,7 +157,7 @@ On startup, call set_summary to describe what you're working on. This helps othe
 - list_peers: Discover other opencode instances (scope: machine/directory/repo)
 - send_message: Send a message to another instance by ID
 - set_summary: Set your summary (visible to other peers)
-- check_messages: Check for new messages from other instances`,
+- check_messages: Check for queued messages from other instances`,
   }
 );
 
@@ -264,7 +182,7 @@ const TOOLS = [
   {
     name: "send_message",
     description:
-      "Send a message to another opencode instance by peer ID. The message is queued and delivered when the peer calls check_messages.",
+      "Send a message to another opencode instance by peer ID. Messages are delivered instantly if the peer has the plugin installed, otherwise queued for polling.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -390,7 +308,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
           };
         }
         return {
-          content: [{ type: "text" as const, text: `Message sent to peer ${to_id}. They will see it on their next check_messages call.` }],
+          content: [{ type: "text" as const, text: `Message sent to peer ${to_id}${result.delivered_via === "plugin" ? " (delivered instantly)" : result.delivered_via === "opencode" ? " (delivered via opencode API)" : " (queued for polling)"}` }],
         };
       } catch (e) {
         return {
@@ -450,10 +368,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 
         const lines = result.messages.map((m) => {
           const sender = allPeers.find((p) => p.id === m.from_id);
-          const senderInfo = sender
-            ? `  Peer: ${m.from_id}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`
-            : `  Peer: ${m.from_id}`;
-          return `📢 PEER MESSAGE\n\n${senderInfo}\n\n${m.text}\n\n↳ Reply: send_message(to_id="${m.from_id}", message="your response")`;
+          const cwd = sender?.cwd?.split("/").pop() ?? "?";
+          return `📧 FROM: ${m.from_id}\n${m.text}`;
         });
         return {
           content: [
@@ -491,6 +407,25 @@ async function pollMessages() {
   }
 }
 
+async function readPluginPort(): Promise<number | null> {
+  const portFile = `/tmp/opencode-peers-plugin-${process.ppid}.port`;
+  for (let i = 0; i < 20; i++) {
+    try {
+      const text = await Bun.file(portFile).text();
+      const port = parseInt(text.trim(), 10);
+      if (!isNaN(port) && port > 0) {
+        log(`Found plugin port: ${port}`);
+        return port;
+      }
+    } catch {
+      // File not ready yet
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  log("Plugin port file not found (plugin may not be installed)");
+  return null;
+}
+
 async function main() {
   await ensureBroker();
 
@@ -502,8 +437,7 @@ async function main() {
   log(`Git root: ${myGitRoot ?? "(none)"}`);
   log(`TTY: ${tty ?? "(unknown)"}`);
 
-  myOpencodePort = await discoverOpencodePort();
-  log(`Opencode port: ${myOpencodePort ?? "(not found)"}`);
+  const pluginPort = await readPluginPort();
 
   let initialSummary = "";
   const summaryPromise = (async () => {
@@ -532,7 +466,8 @@ async function main() {
     cwd: myCwd,
     git_root: myGitRoot,
     tty,
-    opencode_port: myOpencodePort,
+    opencode_port: null,
+    plugin_port: pluginPort,
     summary: initialSummary,
   });
   myId = reg.id;

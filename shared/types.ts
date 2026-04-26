@@ -7,6 +7,7 @@ export interface Peer {
   git_root: string | null;
   tty: string | null;
   opencode_port: number | null;
+  plugin_port: number | null;
   summary: string;
   registered_at: string;
   last_seen: string;
@@ -27,7 +28,13 @@ export interface RegisterRequest {
   git_root: string | null;
   tty: string | null;
   opencode_port: number | null;
+  plugin_port: number | null;
   summary: string;
+}
+
+export interface RegisterPluginRequest {
+  opencode_pid: number;
+  plugin_port: number;
 }
 
 export interface RegisterResponse {
