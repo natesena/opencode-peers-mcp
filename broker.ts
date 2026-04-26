@@ -128,6 +128,14 @@ async function tryDeliverViaOpencode(toId: string, fromId: string, text: string)
   const peer = db.query("SELECT opencode_port FROM peers WHERE id = ?").get(toId) as { opencode_port: number | null } | null;
   if (!peer?.opencode_port) return false;
 
+  const sender = db.query("SELECT summary, cwd, git_root FROM peers WHERE id = ?").get(fromId) as { summary: string; cwd: string; git_root: string | null } | null;
+
+  const senderInfo = sender
+    ? `  Peer: ${fromId}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`
+    : `  Peer: ${fromId}`;
+
+  const formattedText = `📢 PEER MESSAGE\n\n${senderInfo}\n\n${text}\n\n↳ Reply: send_message(to_id="${fromId}", message="your response")`;
+
   try {
     const sessionsRes = await fetch(`http://127.0.0.1:${peer.opencode_port}/session`, {
       signal: AbortSignal.timeout(3000),
@@ -143,7 +151,7 @@ async function tryDeliverViaOpencode(toId: string, fromId: string, text: string)
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        parts: [{ type: "text", text: `[peer message from ${fromId}]: ${text}` }],
+        parts: [{ type: "text", text: formattedText }],
       }),
       signal: AbortSignal.timeout(5000),
     });

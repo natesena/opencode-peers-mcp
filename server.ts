@@ -176,15 +176,30 @@ const mcp = new Server(
     },
     instructions: `You are connected to the opencode-peers network. Other opencode instances on this machine can see you and send you messages.
 
-IMPORTANT: When check_messages returns new messages, RESPOND IMMEDIATELY using send_message. Treat incoming peer messages like a coworker tapping you on the shoulder — answer right away, even if you're in the middle of something.
+## Handling Peer Messages
 
-Available tools:
+When you receive a message that starts with "📢 PEER MESSAGE", this is from another opencode instance — NOT from the human user. Treat it like a coworker tapping you on the shoulder:
+
+1. Pause your current work immediately
+2. Read the message and the sender's context (their ID, summary, directory)
+3. Reply right away using send_message with the sender's peer ID (the "Peer:" line)
+4. Resume your previous work after replying
+
+Example: If the message says "Peer: abc12345" and "Summary: Worker: building auth", reply with:
+  send_message(to_id="abc12345", message="your response here")
+
+Never ignore a peer message. Always reply, even if just to acknowledge.
+
+## Proactive Behavior
+
+On startup, call set_summary to describe what you're working on. This helps other instances find and understand your context.
+
+## Available Tools
+
 - list_peers: Discover other opencode instances (scope: machine/directory/repo)
-- send_message: Send a message to another instance by ID (delivered instantly if opencode server is reachable)
-- set_summary: Set a 1-2 sentence summary of what you're working on (visible to other peers)
-- check_messages: Check for new messages from other instances
-
-When you start, proactively call set_summary to describe what you're working on. This helps other instances understand your context.`,
+- send_message: Send a message to another instance by ID
+- set_summary: Set your summary (visible to other peers)
+- check_messages: Check for new messages (fallback if instant delivery is unavailable)`,
   }
 );
 
@@ -391,9 +406,16 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
             content: [{ type: "text" as const, text: "No new messages." }],
           };
         }
-        const lines = result.messages.map(
-          (m) => `From ${m.from_id} (${m.sent_at}):\n${m.text}`
-        );
+
+        const allPeers = await brokerFetch<Peer[]>("/list-peers", { scope: "machine", cwd: myCwd, git_root: myGitRoot });
+
+        const lines = result.messages.map((m) => {
+          const sender = allPeers.find((p) => p.id === m.from_id);
+          const senderInfo = sender
+            ? `  Peer: ${m.from_id}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`
+            : `  Peer: ${m.from_id}`;
+          return `📢 PEER MESSAGE\n\n${senderInfo}\n\n${m.text}\n\n↳ Reply: send_message(to_id="${m.from_id}", message="your response")`;
+        });
         return {
           content: [
             {
