@@ -125,14 +125,23 @@ function generateId(): string {
 }
 
 async function tryDeliverViaOpencode(toId: string, fromId: string, text: string): Promise<boolean> {
-  const peer = db.query("SELECT opencode_port FROM peers WHERE id = ?").get(toId) as { opencode_port: number | null } | null;
+  let peer: { opencode_port: number | null } | null = null;
+  try {
+    peer = db.query("SELECT opencode_port FROM peers WHERE id = ?").get(toId) as { opencode_port: number | null } | null;
+  } catch {
+    return false;
+  }
   if (!peer?.opencode_port) return false;
 
-  const sender = db.query("SELECT summary, cwd, git_root FROM peers WHERE id = ?").get(fromId) as { summary: string; cwd: string; git_root: string | null } | null;
-
-  const senderInfo = sender
-    ? `  Peer: ${fromId}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`
-    : `  Peer: ${fromId}`;
+  let senderInfo = `  Peer: ${fromId}`;
+  try {
+    const sender = db.query("SELECT summary, cwd, git_root FROM peers WHERE id = ?").get(fromId) as { summary: string; cwd: string; git_root: string | null } | null;
+    if (sender) {
+      senderInfo = `  Peer: ${fromId}\n  Summary: ${sender.summary || "(no summary)"}\n  Directory: ${sender.cwd}${sender.git_root ? `\n  Repo: ${sender.git_root}` : ""}`;
+    }
+  } catch {
+    // Non-critical — proceed without sender info
+  }
 
   const formattedText = `📢 PEER MESSAGE\n\n${senderInfo}\n\n${text}\n\n↳ Reply: send_message(to_id="${fromId}", message="your response")`;
 
@@ -220,20 +229,29 @@ function handleListPeers(body: ListPeersRequest): Peer[] {
 }
 
 async function handleSendMessage(body: SendMessageRequest): Promise<{ ok: boolean; error?: string; delivered_via?: string }> {
-  const target = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id) as { id: string } | null;
+  let target: { id: string } | null = null;
+  try {
+    target = db.query("SELECT id FROM peers WHERE id = ?").get(body.to_id) as { id: string } | null;
+  } catch {
+    return { ok: false, error: `Peer lookup failed` };
+  }
   if (!target) {
     return { ok: false, error: `Peer ${body.to_id} not found` };
   }
 
   const delivered = await tryDeliverViaOpencode(body.to_id, body.from_id, body.text);
 
-  if (delivered) {
-    insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 1);
-    return { ok: true, delivered_via: "opencode" };
-  }
+  try {
+    if (delivered) {
+      insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 1);
+      return { ok: true, delivered_via: "opencode" };
+    }
 
-  insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 0);
-  return { ok: true, delivered_via: "poll" };
+    insertMessage.run(body.from_id, body.to_id, body.text, new Date().toISOString(), 0);
+    return { ok: true, delivered_via: "poll" };
+  } catch {
+    return { ok: true, delivered_via: "unknown" };
+  }
 }
 
 function handlePollMessages(body: PollMessagesRequest): PollMessagesResponse {
