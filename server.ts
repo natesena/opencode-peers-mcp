@@ -207,9 +207,18 @@ const mcp = new Server(
     },
     instructions: `You are connected to the opencode-peers network. Other opencode instances on this machine can see you and send you messages.
 
+## IMPORTANT: Check Messages Regularly
+
+You MUST call check_messages at these times:
+- After completing any task or tool call
+- After finishing a response to the user
+- Before starting a new task
+
+Messages from peers are queued and only delivered when you call check_messages. If you don't check, peers will think you're ignoring them.
+
 ## Handling Peer Messages
 
-When you receive a message that starts with "📢 PEER MESSAGE", this is from another opencode instance — NOT from the human user. Treat it like a coworker tapping you on the shoulder:
+When check_messages returns messages starting with "📢 PEER MESSAGE", this is from another opencode instance — NOT from the human user. Treat it like a coworker tapping you on the shoulder:
 
 1. Pause your current work immediately
 2. Read the message and the sender's context (their ID, summary, directory)
@@ -230,7 +239,7 @@ On startup, call set_summary to describe what you're working on. This helps othe
 - list_peers: Discover other opencode instances (scope: machine/directory/repo)
 - send_message: Send a message to another instance by ID
 - set_summary: Set your summary (visible to other peers)
-- check_messages: Check for new messages (fallback if instant delivery is unavailable)`,
+- check_messages: Check for new messages from other instances`,
   }
 );
 
@@ -255,7 +264,7 @@ const TOOLS = [
   {
     name: "send_message",
     description:
-      "Send a message to another opencode instance by peer ID. The message is delivered instantly into their session.",
+      "Send a message to another opencode instance by peer ID. The message is queued and delivered when the peer calls check_messages.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -289,7 +298,7 @@ const TOOLS = [
   {
     name: "check_messages",
     description:
-      "Check for new messages from other opencode instances. Use this periodically to receive peer messages.",
+      "Check for new messages from other opencode instances. You MUST call this regularly — after every task completion and before starting new work. Peer messages are queued until you check.",
     inputSchema: {
       type: "object" as const,
       properties: {},
@@ -380,9 +389,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
             isError: true,
           };
         }
-        const via = result.delivered_via === "opencode" ? " (delivered instantly)" : " (delivered, peer will see on next check)";
         return {
-          content: [{ type: "text" as const, text: `Message sent to peer ${to_id}${via}` }],
+          content: [{ type: "text" as const, text: `Message sent to peer ${to_id}. They will see it on their next check_messages call.` }],
         };
       } catch (e) {
         return {
