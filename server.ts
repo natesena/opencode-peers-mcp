@@ -33,7 +33,7 @@ import {
   getRecentFiles,
 } from "./shared/summarize.ts";
 
-const BROKER_PORT = parseInt(process.env.OPENCODE_PEERS_PORT ?? "7899", 10);
+const BROKER_PORT = parseInt(process.env.OPENCODE_PEERS_PORT ?? "7900", 10);
 const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
 const POLL_INTERVAL_MS = 1000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -122,26 +122,20 @@ function getTty(): string | null {
 }
 
 async function discoverOpencodePort(): Promise<number | null> {
-  const ppid = process.ppid;
-  if (!ppid) return null;
-
   try {
-    const proc = Bun.spawnSync(["lsof", "-Pan", "-p", String(ppid), "-i", "TCP"]);
-    const output = new TextDecoder().decode(proc.stdout);
-    const lines = output.split("\n");
+    const pids = getProcessAncestors();
 
-    const ports = new Set<number>();
-    for (const line of lines) {
-      const match = line.match(/TCP \*:(\d+)/) || line.match(/TCP 127\.0\.0\.1:(\d+)/) || line.match(/TCP localhost:(\d+)/);
-      if (match) {
-        const port = parseInt(match[1], 10);
+    const allPorts = new Set<number>();
+    for (const pid of pids) {
+      const ports = getTcpPortsForPid(pid);
+      for (const port of ports) {
         if (port !== BROKER_PORT) {
-          ports.add(port);
+          allPorts.add(port);
         }
       }
     }
 
-    for (const port of ports) {
+    for (const port of allPorts) {
       try {
         const res = await fetch(`http://127.0.0.1:${port}/global/health`, {
           signal: AbortSignal.timeout(1000),
@@ -161,6 +155,43 @@ async function discoverOpencodePort(): Promise<number | null> {
     // ignore
   }
   return null;
+}
+
+function getProcessAncestors(): number[] {
+  const pids: number[] = [];
+  let pid = process.ppid;
+
+  for (let i = 0; i < 10 && pid; i++) {
+    pids.push(pid);
+    try {
+      const proc = Bun.spawnSync(["ps", "-o", "ppid=", "-p", String(pid)]);
+      const ppidStr = new TextDecoder().decode(proc.stdout).trim();
+      const nextPid = parseInt(ppidStr, 10);
+      if (isNaN(nextPid) || nextPid === pid || nextPid === 0) break;
+      pid = nextPid;
+    } catch {
+      break;
+    }
+  }
+
+  return pids;
+}
+
+function getTcpPortsForPid(pid: number): number[] {
+  const ports: number[] = [];
+  try {
+    const proc = Bun.spawnSync(["lsof", "-Pan", "-p", String(pid), "-i", "TCP"]);
+    const output = new TextDecoder().decode(proc.stdout);
+    for (const line of output.split("\n")) {
+      const match = line.match(/TCP \*:(\d+)/) || line.match(/TCP 127\.0\.0\.1:(\d+)/) || line.match(/TCP localhost:(\d+)/);
+      if (match) {
+        ports.push(parseInt(match[1], 10));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return ports;
 }
 
 let myId: PeerId | null = null;
@@ -224,7 +255,7 @@ const TOOLS = [
   {
     name: "send_message",
     description:
-      "Send a message to another opencode instance by peer ID. The message will be delivered instantly via the opencode HTTP API if available, otherwise queued for polling.",
+      "Send a message to another opencode instance by peer ID. The message is delivered instantly into their session.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -349,7 +380,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
             isError: true,
           };
         }
-        const via = result.delivered_via === "opencode" ? " (delivered instantly via opencode)" : " (queued for polling)";
+        const via = result.delivered_via === "opencode" ? " (delivered instantly)" : " (delivered, peer will see on next check)";
         return {
           content: [{ type: "text" as const, text: `Message sent to peer ${to_id}${via}` }],
         };

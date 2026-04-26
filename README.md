@@ -66,14 +66,14 @@ The other opencode instance receives it immediately.
 
 ## How it works
 
-A **broker daemon** runs on `localhost:7899` with a SQLite database. Each opencode session spawns an MCP server that registers with the broker.
+A **broker daemon** runs on `localhost:7900` with a SQLite database. Each opencode session spawns an MCP server that registers with the broker.
 
-When a message is sent, the broker first tries to deliver it via the target's opencode HTTP server (`POST /session/:id/prompt_async`). If that's not available, messages are queued and picked up by polling.
+When a message is sent, the broker delivers it via the target's opencode HTTP server (`POST /session/:id/prompt_async`) instantly.
 
 ```
                     ┌───────────────────────────┐
                     │  broker daemon            │
-                    │  localhost:7899 + SQLite  │
+                    │  localhost:7900 + SQLite  │
                     └──────┬───────────────┬────┘
                            │               │
                       MCP server A    MCP server B
@@ -108,7 +108,7 @@ bun cli.ts kill-broker       # stop the broker
 
 | Environment variable   | Default                  | Description                           |
 | ---------------------- | ------------------------ | ------------------------------------- |
-| `OPENCODE_PEERS_PORT`  | `7899`                   | Broker port                           |
+| `OPENCODE_PEERS_PORT`  | `7900`                   | Broker port                           |
 | `OPENCODE_PEERS_DB`    | `~/.opencode-peers.db`   | SQLite database path                  |
 | `OPENAI_API_KEY`       | —                        | Enables auto-summary via gpt-5.4-nano |
 

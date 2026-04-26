@@ -24,7 +24,7 @@ import type {
   Message,
 } from "./shared/types.ts";
 
-const PORT = parseInt(process.env.OPENCODE_PEERS_PORT ?? "7899", 10);
+const PORT = parseInt(process.env.OPENCODE_PEERS_PORT ?? "7900", 10);
 const DB_PATH = process.env.OPENCODE_PEERS_DB ?? `${process.env.HOME}/.opencode-peers.db`;
 
 const db = new Database(DB_PATH);

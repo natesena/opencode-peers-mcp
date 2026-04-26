@@ -10,7 +10,7 @@ Peer discovery and messaging MCP server for opencode instances.
 
 ## Architecture
 
-- `broker.ts` — Singleton HTTP daemon on localhost:7899 + SQLite. Auto-launched by the MCP server. Delivers messages via opencode's HTTP API when available.
+- `broker.ts` — Singleton HTTP daemon on localhost:7900 + SQLite. Auto-launched by the MCP server. Delivers messages via opencode's HTTP API.
 - `server.ts` — MCP stdio server, one per opencode instance. Connects to broker, exposes tools.
 - `shared/types.ts` — Shared TypeScript types for broker API.
 - `shared/summarize.ts` — Auto-summary generation via gpt-5.4-nano.
