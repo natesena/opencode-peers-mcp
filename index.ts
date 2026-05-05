@@ -1,13 +1,14 @@
 /**
- * opencode-peers
+ * opencode-peers — opencode's MCP-server side of the unified peer messaging system.
  *
- * Peer discovery and messaging for opencode instances.
+ * This package contains:
+ *   - server.ts  — MCP server (spawned by opencode, one per window)
  *
- * This package has two entry points:
- *   - server.ts  — MCP server (spawned by opencode, one per instance)
- *   - broker.ts  — Shared broker daemon (auto-launched, one per machine)
+ * It connects to the broker daemon in ../unified-peers-mcp, registering itself
+ * with `runtime: "opencode"`. The broker, CLI, and all runtime-agnostic logic
+ * live there.
  *
- * See README.md for setup and usage.
+ * The companion in-app helper plugin lives at ~/.config/opencode/plugins/opencode-peers.ts.
  */
 
-export { }
+export {};

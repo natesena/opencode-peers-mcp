@@ -26,18 +26,21 @@ import type {
   Peer,
   RegisterResponse,
   PollMessagesResponse,
-} from "./shared/types.ts";
+} from "../unified-peers-mcp/shared/types.ts";
 import {
   generateSummary,
   getGitBranch,
   getRecentFiles,
 } from "./shared/summarize.ts";
 
-const BROKER_PORT = parseInt(process.env.OPENCODE_PEERS_PORT ?? "7900", 10);
+const BROKER_PORT = parseInt(
+  process.env.PEERS_PORT ?? process.env.OPENCODE_PEERS_PORT ?? "7900",
+  10,
+);
 const BROKER_URL = `http://127.0.0.1:${BROKER_PORT}`;
 const POLL_INTERVAL_MS = 1000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
-const BROKER_SCRIPT = new URL("./broker.ts", import.meta.url).pathname;
+const BROKER_SCRIPT = new URL("../unified-peers-mcp/broker.ts", import.meta.url).pathname;
 
 async function brokerFetch<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${BROKER_URL}${path}`, {
@@ -296,7 +299,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         };
       }
       try {
-        const result = await brokerFetch<{ ok: boolean; error?: string; delivered_via?: string }>("/send-message", {
+        const result = await brokerFetch<{ ok: boolean; error?: string; delivered_via?: string; latency_ms?: number }>("/send-message", {
           from_id: myId,
           to_id,
           text: message,
@@ -307,9 +310,22 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
             isError: true,
           };
         }
-        return {
-          content: [{ type: "text" as const, text: `Message sent to peer ${to_id}${result.delivered_via === "plugin" ? " (delivered instantly)" : result.delivered_via === "opencode" ? " (delivered via opencode API)" : " (queued for polling)"}` }],
-        };
+        const latency = result.latency_ms != null ? ` in ${result.latency_ms}ms` : "";
+        let text: string;
+        switch (result.delivered_via) {
+          case "instant":
+            text = `Message sent to peer ${to_id} — delivered instantly${latency} (peer should see it on their screen immediately)`;
+            break;
+          case "poll_after_failure":
+            text = `Instant delivery to peer ${to_id} failed; message queued, will arrive on their next poll (~1s). The daemon cleared any stale connection state; if they restart their runtime, future sends will be instant again.`;
+            break;
+          case "poll":
+            text = `Peer ${to_id} has no instant-delivery channel; message queued, will arrive on their next poll (~1s).`;
+            break;
+          default:
+            text = `Message sent to peer ${to_id} (delivery method: ${result.delivered_via ?? "unknown"})`;
+        }
+        return { content: [{ type: "text" as const, text }] };
       } catch (e) {
         return {
           content: [
@@ -364,13 +380,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
           };
         }
 
-        const allPeers = await brokerFetch<Peer[]>("/list-peers", { scope: "machine", cwd: myCwd, git_root: myGitRoot });
-
-        const lines = result.messages.map((m) => {
-          const sender = allPeers.find((p) => p.id === m.from_id);
-          const cwd = sender?.cwd?.split("/").pop() ?? "?";
-          return `📧 FROM: ${m.from_id}\n${m.text}`;
-        });
+        const lines = result.messages.map((m) => `📧 FROM: ${m.from_id}\n${m.text}`);
         return {
           content: [
             {
@@ -466,7 +476,7 @@ async function main() {
     cwd: myCwd,
     git_root: myGitRoot,
     tty,
-    opencode_port: null,
+    runtime: "opencode" as const,
     plugin_port: pluginPort,
     summary: initialSummary,
   });
